@@ -18,7 +18,7 @@ except ImportError:
 
 
 CatalogItem = Literal[
-    "Tom Yam Gummies 300 mg",
+    "Tom Yum Gummies 300 mg",
     "ULTIMATE GUMMIES MANGO 100mg",
     "ULTIMATE GUMMIES GREEN APPLE 250mg",
     "ULTIMATE GUMMIES STRAWBERRY 500mg",
@@ -35,7 +35,7 @@ CatalogItem = Literal[
 ]
 
 CATALOG_ITEM_DETAILS: dict[str, tuple[str, int | None]] = {
-    "Tom Yam Gummies 300 mg": ("Tom Yam Gummies 300 mg", None),
+    "Tom Yum Gummies 300 mg": ("Tom Yum Gummies 300 mg", 300),
     "ULTIMATE GUMMIES MANGO 100mg": ("ULTIMATE GUMMIES MANGO 100mg", 100),
     "ULTIMATE GUMMIES GREEN APPLE 250mg": ("ULTIMATE GUMMIES GREEN APPLE 250mg", 250),
     "ULTIMATE GUMMIES STRAWBERRY 500mg": ("ULTIMATE GUMMIES STRAWBERRY 500mg", 500),
@@ -102,7 +102,7 @@ QUANTITY_RE = re.compile(
 )
 GENERIC_PRODUCT_WORDS = {"gummies", "gummy", "guumies", "gumies", "gummys", "gumi", "gummie"}
 GENERIC_FAMILY_WORDS = GENERIC_PRODUCT_WORDS | {"cookie", "cookies", "brownie", "brownies", "hash"}
-DOSAGE_VALUES = {100, 150, 250, 350, 500, 600, 1000, 2000}
+DOSAGE_VALUES = {100, 150, 250, 300, 350, 500, 600, 1000, 2000}
 MATCH_STOPWORDS = GENERIC_FAMILY_WORDS | {
     "mg",
     "g",
@@ -437,19 +437,20 @@ SYSTEM_INSTRUCTION = (
     "4. `items`: Extract every single ordered product into this array.\n"
     "   - `product_name`: Map to an exact product from the database catalog below, not a broad category.\n"
     "     AVAILABLE DATABASE CATALOG PRODUCTS:\n"
-    "     1. ULTIMATE GUMMIES MANGO 100mg\n"
-    "     2. ULTIMATE GUMMIES GREEN APPLE 250mg\n"
-    "     3. ULTIMATE GUMMIES STRAWBERRY 500mg\n"
-    "     4. X-STATIC GUMMIES PINEAPPLE 150mg\n"
-    "     5. X-STATIC GUMMIES BLACKCURRANT 350mg\n"
-    "     6. X-STATIC GUMMIES WATERMELON 600mg\n"
-    "     7. ROSIN GUMMIES GREEN APPLE 250mg\n"
-    "     8. BREAKFAST COOKIES 100mg\n"
-    "     9. BROWNIE 100mg\n"
-    "     10. COOKIES 100mg\n"
-    "     11. MAGIC GUMMIES 1g\n"
-    "     12. MAGIC GUMMIES 2g\n"
-    "     13. STATIC TROPICANA\n"
+    "     1. Tom Yum Gummies 300 mg\n"
+    "     2. ULTIMATE GUMMIES MANGO 100mg\n"
+    "     3. ULTIMATE GUMMIES GREEN APPLE 250mg\n"
+    "     4. ULTIMATE GUMMIES STRAWBERRY 500mg\n"
+    "     5. X-STATIC GUMMIES PINEAPPLE 150mg\n"
+    "     6. X-STATIC GUMMIES BLACKCURRANT 350mg\n"
+    "     7. X-STATIC GUMMIES WATERMELON 600mg\n"
+    "     8. ROSIN GUMMIES GREEN APPLE 250mg\n"
+    "     9. BREAKFAST COOKIES 100mg\n"
+    "     10. BROWNIE 100mg\n"
+    "     11. COOKIES 100mg\n"
+    "     12. MAGIC GUMMIES 1g\n"
+    "     13. MAGIC GUMMIES 2g\n"
+    "     14. STATIC TROPICANA\n"
     "     You MUST map the user's requested item to one of these exact catalog items. Pay strict attention to the brand (for example X-Hash vs Ultimate vs Rosin vs Magic) and the flavor (for example Watermelon vs Mango vs Strawberry vs Green Apple). Do not hallucinate or guess items that are not on this list.\n"
     "     You must classify the user's item strictly into one of the allowed Enum/Literal values. Use brand and flavor context to make the best match, even if the user forgets the exact dosage.\n"
     "     STRICT DOSAGE PRIORITY: When mapping items to the allowed Enum catalog, DOSAGE (e.g., 150mg, 100mg, 500mg) is the HIGHEST priority matching criteria. If the user explicitly writes '150mg', you MUST select the catalog item that matches '150mg'. NEVER substitute a different dosage if the correct dosage exists in the catalog.\n"
@@ -515,8 +516,11 @@ SYSTEM_INSTRUCTION = (
 
 
 PRODUCT_ALIASES = {
-    "tom yam gummies": "Tom Yam Gummies 300 mg",
-    "tom yam": "Tom Yam Gummies 300 mg",
+    "tom yum gummies": "Tom Yum Gummies 300 mg",
+    "tom yum": "Tom Yum Gummies 300 mg",
+    # Keep the old spelling as a backwards-compatible input alias.
+    "tom yam gummies": "Tom Yum Gummies 300 mg",
+    "tom yam": "Tom Yum Gummies 300 mg",
     "magic gummies": "Magic Gummies",
     "magic gummy": "Magic Gummies",
     "magic": "Magic Gummies",
@@ -975,8 +979,8 @@ def _catalog_label_for_item(product_name: str, dosage: int | None, flavor: str |
     low_flavor = (flavor or "").lower()
     search = f"{low_name} {low_flavor}"
 
-    if "tom yam" in search:
-        return "Tom Yam Gummies 300 mg"
+    if "tom yum" in search or "tom yam" in search or dosage == 300:
+        return "Tom Yum Gummies 300 mg"
 
     if "magic" in search:
         return "MAGIC GUMMIES 2g" if dosage == 2000 or "2g" in search else "MAGIC GUMMIES 1g"

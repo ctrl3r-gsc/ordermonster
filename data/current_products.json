@@ -166,7 +166,7 @@
   },
   {
     "name": "Tom Yum Gummies 300 mg",
-    "dosage": null,
+    "dosage": 300,
     "flavor": "tom yum",
     "sku": "tom-yum-gummies-300mg",
     "price": 300.0,
