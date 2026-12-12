@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from decimal import Decimal, InvalidOperation
 from html import escape
 
@@ -52,6 +53,15 @@ async def respond_to_message(message: Message, text: str, **kwargs):
     if message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}:
         return await message.reply(text, **kwargs)
     return await message.answer(text, **kwargs)
+
+
+async def update_progress_message(progress_message: Message | None, original_message: Message, text: str, **kwargs):
+    if progress_message:
+        try:
+            return await progress_message.edit_text(text, **kwargs)
+        except Exception as error:
+            logger.debug("Could not edit order progress message (%s)", type(error).__name__)
+    return await respond_to_message(original_message, text, **kwargs)
 
 
 def looks_like_order_text(text: str | None) -> bool:
@@ -245,9 +255,10 @@ def prioritized_shop_choices(shops: list[Shop], candidate_names: list[str] | Non
     return prioritized
 
 
-async def ask_shop_clarification(message: Message, state: FSMContext, parsed: dict, shops: list[Shop]) -> None:
+async def ask_shop_clarification(message: Message, state: FSMContext, parsed: dict, shops: list[Shop], progress_message: Message | None = None) -> None:
     await state.set_data({"parsed": parsed})
-    await respond_to_message(
+    await update_progress_message(
+        progress_message,
         message,
         "Which shop is this order for?",
         reply_markup=draft_shop_choice_keyboard(prioritized_shop_choices(shops, parsed.get("shop_candidates"))),
@@ -275,7 +286,7 @@ def product_clarification_text(unresolved: dict) -> str:
     return f"Уточни товар для строки {line_index}:\n«{original_text}»"
 
 
-async def ask_product_clarification(message: Message, state: FSMContext, parsed: dict, products) -> bool:
+async def ask_product_clarification(message: Message, state: FSMContext, parsed: dict, products, progress_message: Message | None = None) -> bool:
     unresolved = parsed.get("unresolved_products") or []
     if not unresolved:
         return False
@@ -284,7 +295,8 @@ async def ask_product_clarification(message: Message, state: FSMContext, parsed:
     similar_ids = first.get("similar_product_ids") or [product.id for product in products[:6]]
     await state.set_state(OrderFlow.selecting_product)
     await state.update_data(parsed=parsed)
-    await respond_to_message(
+    await update_progress_message(
+        progress_message,
         message,
         product_clarification_text(first),
         reply_markup=product_choice_keyboard(products, similar_ids, item_index),
@@ -532,20 +544,33 @@ async def parse_new_order(message: Message, state: FSMContext, session: AsyncSes
 
 async def process_order_text(message: Message, state: FSMContext, session: AsyncSession, bot: Bot) -> None:
     await state.clear()
+    progress_message = None
+    try:
+        progress_message = await respond_to_message(message, "Принял, разбираю заказ…")
+    except Exception as error:
+        logger.debug("Could not send order progress message (%s)", type(error).__name__)
     shops = await all_shops(session)
     products = await active_catalog(session)
     parser_catalog = catalog_for_parser(products)
     logger.debug("Active parser catalog: %s", parser_catalog)
-    parsed = await parse_order_text(message.text, [shop.name for shop in shops], parser_catalog)
+    parser_started = time.perf_counter()
+    try:
+        parsed = await parse_order_text(message.text, [shop.name for shop in shops], parser_catalog)
+    finally:
+        logger.info(
+            "order_parser_timing duration_ms=%.1f chat_type=%s",
+            (time.perf_counter() - parser_started) * 1000,
+            message.chat.type,
+        )
     if not parsed.get("items"):
         await state.clear()
-        await respond_to_message(message, "I could not find order items in that message.")
+        await update_progress_message(progress_message, message, "I could not find order items in that message.")
         return
-    if await ask_product_clarification(message, state, parsed, products):
+    if await ask_product_clarification(message, state, parsed, products, progress_message):
         return
     await state.set_data({"parsed": parsed})
     if parsed.get("needs_shop_clarification"):
-        await ask_shop_clarification(message, state, parsed, shops)
+        await ask_shop_clarification(message, state, parsed, shops, progress_message)
         return
     shop_name = (parsed.get("shop_name") or "").upper().strip()
     shop_name = sanitize_shop_name(shop_name)
@@ -556,7 +581,8 @@ async def process_order_text(message: Message, state: FSMContext, session: Async
         matched_shop = match_existing_shop_name(shop_name, shops)
         if not matched_shop:
             parsed["shop_name"] = None
-            await respond_to_message(
+            await update_progress_message(
+                progress_message,
                 message,
                 draft_order_card_text(parsed),
                 reply_markup=draft_order_keyboard(),
@@ -567,7 +593,8 @@ async def process_order_text(message: Message, state: FSMContext, session: Async
         parsed["shop_name"] = matched_shop.name
         order = await create_order_from_parsed(session, parsed, shop, message.from_user.id)
         await state.clear()
-        await respond_to_message(
+        await update_progress_message(
+            progress_message,
             message,
             order_card_text(order),
             reply_markup=order_card_keyboard(order),
@@ -575,7 +602,8 @@ async def process_order_text(message: Message, state: FSMContext, session: Async
         )
         await send_new_order_notification(bot, session, order.id, message.from_user)
         return
-    await respond_to_message(
+    await update_progress_message(
+        progress_message,
         message,
         draft_order_card_text(parsed),
         reply_markup=draft_order_keyboard(),
