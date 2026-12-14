@@ -24,9 +24,10 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text(Path("migration/gsc_orders.sql").read_text(encoding="utf-8")))
             await conn.execute(text("CREATE ROLE gscworld_order_writer LOGIN PASSWORD 'integration-writer'"))
-            for statement in Path("migration/gsc_order_permissions.sql").read_text(encoding="utf-8").split(";"):
-                if statement.strip():
-                    await conn.execute(text(statement))
+            for name in ("gsc_order_permissions.sql", "gsc_payment_permissions.sql"):
+                for statement in (Path("migration") / name).read_text(encoding="utf-8").split(";"):
+                    if statement.strip():
+                        await conn.execute(text(statement))
         self.addAsyncCleanup(engine.dispose)
         scoped_engine = create_async_engine(engine.url.set(username="gscworld_order_writer", password="integration-writer"))
         self.addAsyncCleanup(scoped_engine.dispose)
@@ -124,6 +125,22 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.patch(path, headers=auth, json=edit)).status, 200)
             self.assertEqual((await client.patch(path, headers=auth, json={**edit, "requestId": str(uuid4())})).status, 409)
             self.assertEqual((await client.patch(path, headers=auth, json={**edit, "lines": []})).status, 422)
+            payment_path = f"/v1/orders/{telegram.id}/payments"
+            partial = {"requestId": str(uuid4()), "method": "cash", "amount": "40", "expectedRemaining": "105"}
+            self.assertEqual((await client.post(payment_path, json=partial)).status, 401)
+            self.assertEqual((await client.post(payment_path, headers=auth, json={**partial, "amount": "106"})).status, 422)
+            payment = await client.post(payment_path, headers=auth, json=partial)
+            self.assertEqual(payment.status, 200)
+            first_payment = await payment.json()
+            self.assertEqual((first_payment["payment"], first_payment["paid"]), ("partially_paid", "40.00"))
+            self.assertEqual(await (await client.post(payment_path, headers=auth, json=partial)).json(), first_payment)
+            self.assertEqual((await client.post(payment_path, headers=auth,
+                                                json={**partial, "requestId": str(uuid4())})).status, 409)
+            full = {"requestId": str(uuid4()), "method": "transaction", "amount": None, "expectedRemaining": "65"}
+            settled = await (await client.post(payment_path, headers=auth, json=full)).json()
+            self.assertEqual((settled["payment"], settled["paid"]), ("paid", "105.00"))
+            self.assertEqual([(row["method"], row["amount"]) for row in settled["payments"]],
+                             [("cash", "40.00"), ("transaction", "65.00")])
             async with TestClient(TestServer(assembly_api.create_app(key))) as assembly:
                 exported = await assembly.get("/v1/orders", headers={"Authorization": "Bearer " + key})
                 self.assertEqual(exported.status, 200)

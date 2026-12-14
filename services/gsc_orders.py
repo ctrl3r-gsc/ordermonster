@@ -5,7 +5,7 @@ import json
 import re
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,9 +14,9 @@ from sqlalchemy import func, select, text
 from db.models import DeliveryStatus, Order, OrderItem, Product, Shop
 from services.catalog import active_catalog, catalog_for_parser
 from services.gsc_order_text import GREETING, parse_short_line
-from services.orders import (allocate_order_display_number, all_shops, calculated_unit_price, display_order_number,
+from services.orders import (add_payment, allocate_order_display_number, all_shops, calculated_unit_price, display_order_number,
                              get_order, lock_order_for_write, match_existing_shop_name, order_with_relations,
-                             paid_amount, recalculate_order_total)
+                             paid_amount, recalculate_order_total, remaining_amount)
 from services.parser import fallback_parse_order_text, resolve_products_for_order
 
 Identifier = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
@@ -53,6 +53,13 @@ class Preview(CommandModel):
     text: str = Field(min_length=1, max_length=8000)
 
 
+class RecordPayment(CommandModel):
+    requestId: UUID
+    method: Literal["cash", "transaction", "crypto"]
+    amount: Annotated[Decimal, Field(gt=0, max_digits=12, decimal_places=2)] | None = None
+    expectedRemaining: Money
+
+
 class OrderProblem(Exception):
     def __init__(self, status, message):
         super().__init__(message)
@@ -77,6 +84,9 @@ def editor_order(order):
             "createdAt": order.created_at.isoformat(), "total": str(order.total_amount or Decimal("0.00")),
             "updatedAt": order.updated_at.isoformat(),
             "payment": order.payment_status.value, "paid": str(paid_amount(order)),
+            "payments": [{"id": str(payment.id), "method": payment.payment_method.value, "amount": str(payment.amount),
+                          "at": payment.created_at.isoformat() if payment.created_at else None}
+                         for payment in sorted(order.payments, key=lambda value: value.id)],
             "editable": order.delivery_status == DeliveryStatus.pending_shipment}
 
 
@@ -133,7 +143,21 @@ async def apply_order_command(session, actor, command, order_id=None):
             raise OrderProblem(409, "This save request was used for another draft.")
         return receipt["result"]
 
-    if order_id is None:
+    if isinstance(command, RecordPayment):
+        try:
+            order = await lock_order_for_write(session, order_id)
+        except ValueError:
+            raise OrderProblem(404, "Order not found.") from None
+        remaining = remaining_amount(order)
+        if command.expectedRemaining != remaining:
+            raise OrderProblem(409, "The balance changed. Reload the order before recording a payment.")
+        amount = remaining if command.amount is None else command.amount
+        if not remaining or amount > remaining:
+            raise OrderProblem(422, "Enter a payment up to the remaining balance.")
+        order = await add_payment(session, order, command.method, amount)
+        order.updated_at = datetime.now(timezone.utc)
+        await session.flush()
+    elif order_id is None:
         if any(line.id is not None for line in command.lines):
             raise OrderProblem(422, "A new order cannot contain existing line IDs.")
         shop = await session.get(Shop, command.shopId)

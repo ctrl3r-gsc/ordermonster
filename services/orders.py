@@ -594,6 +594,7 @@ async def add_payment(session: AsyncSession, order: Order, method: str, amount: 
     clean_amount = decimal_money(amount)
     session.add(OrderPayment(order_id=order.id, payment_method=PaymentMethod(method), amount=clean_amount))
     await session.flush()
+    session.expire(order, ["payments"])
     updated_order = await sync_order_payment_state(session, order)
     log_payment_update(
         updated_order,

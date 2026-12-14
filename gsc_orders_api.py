@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from db.session import SessionLocal
-from services.gsc_orders import (CreateOrder, EditOrder, OrderProblem, Preview, apply_order_command,
+from services.gsc_orders import (CreateOrder, EditOrder, OrderProblem, Preview, RecordPayment, apply_order_command,
                                  get_editor_order, preview_order)
 
 ACTOR = re.compile(r"[a-z0-9._-]{1,48}")
@@ -40,6 +40,8 @@ async def handle(request):
             command = CreateOrder.model_validate(await request.json())
         elif operation == "edit":
             command = EditOrder.model_validate(await request.json())
+        elif operation == "payment":
+            command = RecordPayment.model_validate(await request.json())
         async with request.app[SESSION]() as session:
             async with session.begin():
                 if operation == "preview":
@@ -70,6 +72,7 @@ def create_app(token=None, session_factory=SessionLocal):
     app.router.add_post("/v1/orders", handle, name="create")
     app.router.add_get(r"/v1/orders/{id:[0-9]{1,10}}/edit", handle, name="read", allow_head=False)
     app.router.add_patch(r"/v1/orders/{id:[0-9]{1,10}}/edit", handle, name="edit")
+    app.router.add_post(r"/v1/orders/{id:[0-9]{1,10}}/payments", handle, name="payment")
     return app
 
 
