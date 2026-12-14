@@ -65,6 +65,8 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
                 ("gummies 500mg 5pcs\xa0\ncookies 5pcs\nbrowbie 5pcs",
                  [("ultimate-gummies-strawberry-500mg", 5), ("cookies-100mg", 5), ("brownie-100mg", 5)]),
                 ("500mg *10pack pls", [("ultimate-gummies-strawberry-500mg", 10)]),
+                ("Pls send me 20 brownies\n500mg *10pack pls",
+                 [("brownie-100mg", 20), ("ultimate-gummies-strawberry-500mg", 10)]),
                 ("Hey yo\n100 mg gummies - 10 pcs", [("ultimate-gummies-mango-100mg", 10)]),
                 ("brownie 500mg 5pcs", [(None, 5)]),
                 ("brownie-500mg x 5", [("brownie-500mg", 5)]),
