@@ -53,7 +53,7 @@ def parse_short_line(line, previous_family, products_by_sku):
     label = " ".join(re.sub(r"[*×,.:!–—-]", " ", words).split())
     family = FAMILIES.get(label)
     if not label and dosage is not None:
-        family = previous_family or ("gummies" if dosage == 500 else None)
+        family = "gummies" if dosage == 500 else previous_family
         if family is None:
             return {"productId": None, "quantity": quantity, "gift": bool(gift), "label": line}, None
     if family is None:
