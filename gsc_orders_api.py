@@ -1,6 +1,7 @@
 """Private OrderMonster order service for GSC World."""
 
 import hmac
+import logging
 import os
 import re
 
@@ -14,6 +15,9 @@ from services.gsc_orders import (CreateOrder, EditOrder, OrderProblem, Preview, 
 
 ACTOR = re.compile(r"[a-z0-9._-]{1,48}")
 HEADERS = {"Cache-Control": "no-store"}
+TOKEN = web.AppKey("token", str)
+SESSION = web.AppKey("session")
+logger = logging.getLogger(__name__)
 
 
 def reply(payload, status=200):
@@ -23,7 +27,7 @@ def reply(payload, status=200):
 async def handle(request):
     auth = request.headers.get("Authorization", "")
     actor = request.headers.get("X-GSC-Actor", "")
-    if not hmac.compare_digest(auth.encode(), ("Bearer " + request.app["token"]).encode()) or not ACTOR.fullmatch(actor):
+    if not hmac.compare_digest(auth.encode(), ("Bearer " + request.app[TOKEN]).encode()) or not ACTOR.fullmatch(actor):
         return reply({"detail": "Unauthorized"}, 401)
     operation = request.match_info.route.name
     order_id = int(request.match_info["id"]) if "id" in request.match_info else None
@@ -36,7 +40,7 @@ async def handle(request):
             command = CreateOrder.model_validate(await request.json())
         elif operation == "edit":
             command = EditOrder.model_validate(await request.json())
-        async with request.app["session"]() as session:
+        async with request.app[SESSION]() as session:
             async with session.begin():
                 if operation == "preview":
                     result = await preview_order(session, command.text)
@@ -49,7 +53,9 @@ async def handle(request):
         return reply({"detail": "Check the shop, products, quantities and prices in the draft."}, 422)
     except OrderProblem as error:
         return reply({"detail": str(error)}, error.status)
-    except SQLAlchemyError:
+    except SQLAlchemyError as error:
+        logger.warning("Order command database error (%s, %s)", type(error).__name__,
+                       getattr(getattr(error, "orig", None), "sqlstate", None))
         return reply({"detail": "Orders are temporarily unavailable. Retry the same save."}, 503)
 
 
@@ -58,8 +64,8 @@ def create_app(token=None, session_factory=SessionLocal):
     if len(token) < 32:
         raise RuntimeError("ORDER_COMMAND_TOKEN must contain at least 32 characters")
     app = web.Application(client_max_size=32768)
-    app["token"] = token
-    app["session"] = session_factory
+    app[TOKEN] = token
+    app[SESSION] = session_factory
     app.router.add_post("/v1/orders/preview", handle, name="preview")
     app.router.add_post("/v1/orders", handle, name="create")
     app.router.add_get(r"/v1/orders/{id:[0-9]{1,10}}/edit", handle, name="read", allow_head=False)

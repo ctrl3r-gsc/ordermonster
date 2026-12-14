@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import assembly_api
 from db.models import Base, Order, OrderItem, Product, Shop
@@ -21,7 +22,14 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.execute(text(Path("migration/gsc_orders.sql").read_text(encoding="utf-8")))
+            await conn.execute(text("CREATE ROLE gscworld_order_writer LOGIN PASSWORD 'integration-writer'"))
+            for statement in Path("migration/gsc_order_permissions.sql").read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    await conn.execute(text(statement))
         self.addAsyncCleanup(engine.dispose)
+        scoped_engine = create_async_engine(engine.url.set(username="gscworld_order_writer", password="integration-writer"))
+        self.addAsyncCleanup(scoped_engine.dispose)
+        scoped_session = async_sessionmaker(scoped_engine, expire_on_commit=False)
         async with SessionLocal.begin() as session:
             shop = Shop(name="TEST SHOP", price_modifier=Decimal("5"))
             p1 = Product(name="Test Product", sku="test-product", price=Decimal("100"), is_active=True)
@@ -31,7 +39,7 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
             shop_id, p1_id, p2_id = shop.id, p1.id, p2.id
         key = "k" * 32
         auth = {"Authorization": "Bearer " + key, "X-GSC-Actor": "operator"}
-        async with TestClient(TestServer(create_app(key))) as client:
+        async with TestClient(TestServer(create_app(key, scoped_session))) as client:
             preview = await client.post("/v1/orders/preview", headers=auth, json={
                 "text": "TEST SHOP\ntest-product x 2\n1 x sample-item gift\nUnparsed note",
             })

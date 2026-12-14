@@ -186,12 +186,15 @@ async def preview_order(session, raw):
     products = await active_catalog(session)
     catalog = catalog_for_parser(products)
     draft = resolve_products_for_order(fallback_parse_order_text(raw, [shop.name for shop in shops]), catalog, raw)
-    shop = None if draft.needs_shop_clarification else match_existing_shop_name(draft.shop_name, shops)
+    source = [line.strip() for line in raw.splitlines() if line.strip()]
+    explicit_names = {re.sub(r"^(?:shop|store)\s*:\s*", "", line, flags=re.IGNORECASE).casefold() for line in source}
+    explicit_shops = [candidate for candidate in shops if candidate.name.casefold() in explicit_names]
+    shop = (explicit_shops[0] if len(explicit_shops) == 1 else
+            match_existing_shop_name(draft.shop_name, shops) if not explicit_shops and not draft.needs_shop_clarification else None)
     names = {}
     for product in products:
         for name in (product.name, product.sku):
             names.setdefault(" ".join(name.lower().split()), set()).add(product.id)
-    source = [line.strip() for line in raw.splitlines() if line.strip()]
     parsed = {}
     for item in draft.items:
         parsed.setdefault(item.line_index, []).append({
