@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import unittest
 from decimal import Decimal
@@ -34,9 +35,16 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
             shop = Shop(name="TEST SHOP", price_modifier=Decimal("5"))
             p1 = Product(name="Test Product", sku="test-product", price=Decimal("100"), is_active=True)
             p2 = Product(name="Sample Item", sku="sample-item", price=Decimal("50"), is_active=True)
+            defaults = {row["sku"]: Product(name=row["name"], sku=row["sku"], dosage=row.get("dosage"),
+                                            flavor=row.get("flavor"), price=Decimal(str(row["price"])), is_active=True)
+                        for row in json.loads(Path("data/current_products.json").read_text(encoding="utf-8"))}
+            defaults["brownie-500mg"] = Product(name="Brownie 500mg", sku="brownie-500mg", dosage=500,
+                                                price=Decimal("240"), is_active=True)
             session.add_all((shop, p1, p2))
+            session.add_all(defaults.values())
             await session.flush()
             shop_id, p1_id, p2_id = shop.id, p1.id, p2.id
+            sku_by_id = {str(product.id): sku for sku, product in defaults.items()}
         key = "k" * 32
         auth = {"Authorization": "Bearer " + key, "X-GSC-Actor": "operator"}
         async with TestClient(TestServer(create_app(key, scoped_session))) as client:
@@ -49,6 +57,28 @@ class OrderEditorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(line["productId"], line["quantity"], line["gift"]) for line in preview_data["lines"]],
                              [(str(p1_id), 2, False), (str(p2_id), 1, True)])
             self.assertIn("Unparsed note", preview_data["unmatched"])
+            examples = [
+                ("Pls send me 20 brownies", [("brownie-100mg", 20)]),
+                ("I order gummies 100mg 30pcs\n            250mg 30pcs",
+                 [("ultimate-gummies-mango-100mg", 30), ("ultimate-gummies-green-apple-250mg", 30)]),
+                ("15 100 mg brownie\n15 100 mg cookie", [("brownie-100mg", 15), ("cookies-100mg", 15)]),
+                ("gummies 500mg 5pcs\xa0\ncookies 5pcs\nbrowbie 5pcs",
+                 [("ultimate-gummies-strawberry-500mg", 5), ("cookies-100mg", 5), ("brownie-100mg", 5)]),
+                ("500mg *10pack pls", [("ultimate-gummies-strawberry-500mg", 10)]),
+                ("Hey yo\n100 mg gummies - 10 pcs", [("ultimate-gummies-mango-100mg", 10)]),
+                ("brownie 500mg 5pcs", [(None, 5)]),
+                ("brownie-500mg x 5", [("brownie-500mg", 5)]),
+                ("250mg 30pcs", [(None, 30)]),
+                ("breakfast cookies x 4", [("breakfast-cookies-100mg", 4)]),
+            ]
+            for raw, expected in examples:
+                with self.subTest(raw=raw):
+                    result = await client.post("/v1/orders/preview", headers=auth, json={"text": raw})
+                    self.assertEqual(result.status, 200)
+                    preview = await result.json()
+                    self.assertEqual([(sku_by_id[line["productId"]] if line["productId"] else None, line["quantity"])
+                                      for line in preview["lines"]], expected)
+                    self.assertEqual(preview["unmatched"], [])
 
             command = {"requestId": str(uuid4()), "shopId": shop_id, "lines": [
                 {"productId": p1_id, "quantity": 2}, {"productId": p2_id, "quantity": 1, "gift": True},

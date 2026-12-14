@@ -13,6 +13,7 @@ from sqlalchemy import func, select, text
 
 from db.models import DeliveryStatus, Order, OrderItem, Product, Shop
 from services.catalog import active_catalog, catalog_for_parser
+from services.gsc_order_text import GREETING, parse_short_line
 from services.orders import (allocate_order_display_number, all_shops, calculated_unit_price, display_order_number,
                              get_order, lock_order_for_write, match_existing_shop_name, order_with_relations,
                              paid_amount, recalculate_order_total)
@@ -197,13 +198,22 @@ async def preview_order(session, raw):
             names.setdefault(" ".join(name.lower().split()), set()).add(product.id)
     parsed = {}
     for item in draft.items:
-        parsed.setdefault(item.line_index, []).append({
+        # The dense single-line parser can return items without a line index.
+        # Attach them to their source line so a stronger match replaces them.
+        index = 0 if len(source) == 1 else item.line_index
+        parsed.setdefault(index, []).append({
             "productId": str(item.product_id) if item.product_id else None, "quantity": item.quantity,
             "gift": item.is_gift, "label": item.original_text or item.raw_product_text or item.product_name,
         })
     lines = []
     unmatched = []
+    family = None
+    products_by_sku = {product.sku: product for product in products}
     for index, line in enumerate(source):
+        if GREETING.fullmatch(line) or (shop and line.casefold() == shop.name.casefold()):
+            parsed.pop(index, None)
+            continue
+        shortcut = parse_short_line(line, family, products_by_sku)
         gift_marker = re.search(r"\s+(?:gift|free|подарок)\s*$", line, re.IGNORECASE)
         clean = line[:gift_marker.start()].strip() if gift_marker else line
         parts = re.split(r"\s+[xх×]\s+", clean, maxsplit=1, flags=re.IGNORECASE)
@@ -213,13 +223,19 @@ async def preview_order(session, raw):
             matches = names.get(" ".join(label.lower().split()), set())
             if re.fullmatch(r"\d{1,10}", amount) and 0 < int(amount) < 2**31 and len(matches) == 1:
                 exact = {"productId": str(next(iter(matches))), "quantity": int(amount), "gift": bool(gift_marker), "label": line}
-        if exact:
-            lines.append(exact)
+        if exact or shortcut:
+            row, family = shortcut if shortcut else (exact, None)
+            lines.append(exact or row)
+            parsed.pop(index, None)
+            continue
+        elif re.match(r"^(shop|store|address|phone|contact|total|итого)\s*:", line, re.IGNORECASE):
+            parsed.pop(index, None)
+            continue
         elif index in parsed:
-            lines.extend(parsed.pop(index))
-        elif not ((shop and line.casefold() == shop.name.casefold())
-                  or re.match(r"^(shop|store|address|phone|contact|total|итого)\s*:", line, re.IGNORECASE)):
+            lines.extend(parsed[index])
+        else:
             unmatched.append(line)
         parsed.pop(index, None)
+        family = None
     lines.extend(line for items in parsed.values() for line in items)
     return {"shopId": str(shop.id) if shop else None, "lines": lines, "unmatched": unmatched}
