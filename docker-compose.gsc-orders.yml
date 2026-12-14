@@ -1,0 +1,16 @@
+# Add to the existing OrderMonster compose files after provisioning a dedicated database role.
+services:
+  gsc-orders:
+    build: .
+    image: ordermonster-gsc-orders
+    command: ["python", "gsc_orders_api.py"]
+    restart: unless-stopped
+    env_file: .env.gsc-orders
+    networks:
+      default: {}
+      gscworld-mirror:
+        aliases: [gscworld-order-commands]
+networks:
+  gscworld-mirror:
+    external: true
+    name: gscworld_mirror
