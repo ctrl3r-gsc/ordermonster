@@ -198,7 +198,10 @@ async def preview_order(session, raw):
             names.setdefault(" ".join(name.lower().split()), set()).add(product.id)
     parsed = {}
     for item in draft.items:
-        parsed.setdefault(item.line_index, []).append({
+        # The dense single-line parser can return items without a line index.
+        # Attach them to their source line so a stronger match replaces them.
+        index = 0 if len(source) == 1 else item.line_index
+        parsed.setdefault(index, []).append({
             "productId": str(item.product_id) if item.product_id else None, "quantity": item.quantity,
             "gift": item.is_gift, "label": item.original_text or item.raw_product_text or item.product_name,
         })
