@@ -370,9 +370,8 @@ async def create_order_from_parsed(session: AsyncSession, parsed: dict, shop: Sh
     order_data["address"] = sterilize_address(raw_address, extracted_phone)
     parsed = order_data
     shop = await shop_from_parsed(session, parsed, fallback_shop=shop)
-    await backfill_missing_order_display_numbers(session)
     order = Order(
-        display_number=await next_order_display_number(session),
+        display_number=await allocate_order_display_number(session),
         shop_id=shop.id,
         user_id=user_id,
         total_amount=Decimal("0.00"),
@@ -415,6 +414,13 @@ async def next_order_display_number(session: AsyncSession) -> int:
     return int(current_max or 0) + 1
 
 
+async def allocate_order_display_number(session: AsyncSession) -> int:
+    # Hold the same lock for Telegram and GSC until the new order is committed.
+    await session.execute(select(func.pg_advisory_xact_lock(748230015)))
+    await backfill_missing_order_display_numbers(session)
+    return await next_order_display_number(session)
+
+
 async def backfill_missing_order_display_numbers(session: AsyncSession) -> None:
     orders = list((await session.scalars(select(Order).where(Order.display_number.is_(None)))).all())
     for order in orders:
@@ -435,7 +441,7 @@ async def update_item_unit_price(
     item_id: int,
     price_per_unit: Decimal,
 ) -> Order:
-    order = await get_order(session, order_id)
+    order = await lock_order_for_write(session, order_id)
     target = next((item for item in order.items if item.id == item_id), None)
     if target is None:
         raise ValueError(f"Order item {item_id} not found in order {order_id}")
@@ -456,7 +462,7 @@ async def add_item_to_order(
     if quantity <= 0:
         raise ValueError("Quantity must be positive")
 
-    order = await get_order(session, order_id)
+    order = await lock_order_for_write(session, order_id)
     product = await session.get(Product, product_id)
     if product is None or not product.is_active:
         raise ValueError("Product is not active")
@@ -478,7 +484,7 @@ async def add_item_to_order(
 
 
 async def remove_item_from_order(session: AsyncSession, order_id: int, item_id: int) -> Order:
-    order = await get_order(session, order_id)
+    order = await lock_order_for_write(session, order_id)
     target = next((item for item in order.items if item.id == item_id), None)
     if target is None:
         raise ValueError(f"Order item {item_id} not found in order {order_id}")
@@ -492,12 +498,22 @@ async def remove_item_from_order(session: AsyncSession, order_id: int, item_id: 
     return await recalculate_order_total(session, order)
 
 
-async def get_order_with_relations(session: AsyncSession, order_id: int) -> Order:
-    order = await session.scalar(
-        select(Order)
+def order_with_relations(order_id: int):
+    return (select(Order)
         .where(Order.id == order_id)
         .options(selectinload(Order.shop), selectinload(Order.items).selectinload(OrderItem.product), selectinload(Order.payments))
     )
+
+
+async def lock_order_for_write(session: AsyncSession, order_id: int) -> Order:
+    order = await session.scalar(order_with_relations(order_id).with_for_update().execution_options(populate_existing=True))
+    if order is None:
+        raise ValueError(f"Order {order_id} not found")
+    return order
+
+
+async def get_order_with_relations(session: AsyncSession, order_id: int) -> Order:
+    order = await session.scalar(order_with_relations(order_id))
     if order is None:
         raise ValueError(f"Order {order_id} not found")
     if order.display_number is None:
@@ -574,6 +590,7 @@ def log_payment_update(
 
 
 async def add_payment(session: AsyncSession, order: Order, method: str, amount: Decimal) -> Order:
+    order = await lock_order_for_write(session, order.id)
     clean_amount = decimal_money(amount)
     session.add(OrderPayment(order_id=order.id, payment_method=PaymentMethod(method), amount=clean_amount))
     await session.flush()
@@ -594,6 +611,7 @@ async def add_payment_to_order(session: AsyncSession, order_id: int, method: str
 
 
 async def set_order_payment_status(session: AsyncSession, order: Order, method: str | None) -> Order:
+    order = await lock_order_for_write(session, order.id)
     await session.execute(delete(OrderPayment).where(OrderPayment.order_id == order.id))
     amount = Decimal("0.00")
     if method is None:
