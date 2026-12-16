@@ -13,6 +13,7 @@ from db import SessionLocal, init_db
 from handlers import router
 from services.catalog import seed_current_catalog
 from services.assembly_reports import report_loop
+from services.payment_notifications import payment_loop
 
 
 async def main() -> None:
@@ -56,12 +57,16 @@ async def main() -> None:
     dp.include_router(router)
 
     report_task = asyncio.create_task(report_loop(bot))
+    payment_task = asyncio.create_task(payment_loop(bot))
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         report_task.cancel()
+        payment_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await report_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await payment_task
 
 
 if __name__ == "__main__":
